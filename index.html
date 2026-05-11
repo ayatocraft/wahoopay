@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Wahoo Pay</title>
+
+<link rel="manifest" href="manifest.json">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://unpkg.com/html5-qrcode"></script>
+<script src="https://cdn.ably.com/lib/ably.min-1.js"></script>
+
+<style>
+
+*{
+box-sizing:border-box;
+font-family:"Segoe UI",sans-serif;
+}
+
+body{
+margin:0;
+background:#0f172a;
+color:white;
+overflow:hidden;
+}
+
+.bg{
+position:fixed;
+inset:0;
+background:
+linear-gradient(135deg,#2563eb,#7c3aed);
+filter:blur(120px);
+opacity:.35;
+}
+
+.app{
+position:relative;
+z-index:1;
+max-width:500px;
+margin:auto;
+padding:20px;
+height:100vh;
+overflow:auto;
+}
+
+.glass{
+background:rgba(255,255,255,.08);
+backdrop-filter:blur(20px);
+border:1px solid rgba(255,255,255,.1);
+border-radius:28px;
+box-shadow:0 10px 40px rgba(0,0,0,.35);
+}
+
+.topbar{
+display:flex;
+justify-content:space-between;
+align-items:center;
+margin-bottom:20px;
+}
+
+.logo{
+cursor:pointer;
+user-select:none;
+}
+
+.logo h1{
+margin:0;
+font-size:32px;
+}
+
+.logo p{
+margin:0;
+opacity:.7;
+}
+
+.balance{
+padding:25px;
+margin-bottom:20px;
+}
+
+.balanceValue{
+font-size:54px;
+font-weight:700;
+margin-top:10px;
+}
+
+.buttons{
+display:grid;
+gap:12px;
+margin-bottom:20px;
+}
+
+button{
+border:none;
+border-radius:20px;
+padding:16px;
+font-size:16px;
+cursor:pointer;
+background:
+linear-gradient(135deg,#3b82f6,#7c3aed);
+color:white;
+transition:.2s;
+}
+
+button:hover{
+transform:scale(1.02);
+}
+
+.history{
+padding:20px;
+}
+
+.historyItem{
+padding:10px;
+border-bottom:1px solid rgba(255,255,255,.08);
+}
+
+.modal{
+position:fixed;
+inset:0;
+background:rgba(0,0,0,.6);
+display:flex;
+justify-content:center;
+align-items:center;
+z-index:999;
+}
+
+.hidden{
+display:none;
+}
+
+.modalBox{
+width:90%;
+max-width:400px;
+padding:25px;
+}
+
+input,textarea{
+width:100%;
+padding:14px;
+border:none;
+border-radius:16px;
+background:rgba(255,255,255,.08);
+color:white;
+margin-top:10px;
+margin-bottom:10px;
+}
+
+textarea{
+height:180px;
+resize:none;
+}
+
+.adminBadge{
+display:inline-block;
+padding:6px 12px;
+border-radius:999px;
+background:rgba(255,255,255,.12);
+margin-top:10px;
+font-size:13px;
+}
+
+</style>
+</head>
+<body>
+
+<div class="bg"></div>
+
+<div class="app">
+
+<div class="topbar">
+
+<div class="logo" onclick="logoTap()">
+<h1>Wahoo Pay</h1>
+<p>Powered by Nexis</p>
+</div>
+
+</div>
+
+<div class="balance glass">
+<div>残高</div>
+<div class="balanceValue" id="balance">0P</div>
+
+<div id="role"></div>
+</div>
+
+<div class="buttons">
+
+<button onclick="showMyQR()">
+自分のQR
+</button>
+
+<button onclick="scanChargeQR()">
+チャージQR読取
+</button>
+
+<button onclick="openStore()">
+店舗モード
+</button>
+
+</div>
+
+<div class="history glass">
+
+<h3>履歴</h3>
+
+<div id="history"></div>
+
+</div>
+
+</div>
+
+<div class="modal hidden" id="modal">
+
+<div class="modalBox glass" id="modalBox"></div>
+
+</div>
+
+<script>
+
+const ABLY_KEY = "JW3Hvw.fw1o0A:-zV3VatQkBUx-hVmtwFGE6Bwbv_wG4kIoz7LHOKNawY";
+
+const ably = new Ably.Realtime(ABLY_KEY);
+
+const channel = ably.channels.get("wahoo-pay");
+
+let logoCount = 0;
+
+let data = JSON.parse(
+localStorage.getItem("wahooData")
+) || {
+
+balance:0,
+history:[],
+role:"user",
+deviceId:crypto.randomUUID(),
+storeUnlocked:false
+
+};
+
+save();
+render();
+
+function save(){
+
+localStorage.setItem(
+"wahooData",
+JSON.stringify(data)
+);
+
+}
+
+function render(){
+
+document.getElementById("balance").innerText =
+data.balance + "P";
+
+document.getElementById("role").innerHTML =
+data.role === "admin"
+?
+`<div class="adminBadge">ADMIN MODE</div>`
+:
+"";
+
+const history = document.getElementById("history");
+
+history.innerHTML = "";
+
+[...data.history].reverse().forEach(v=>{
+
+const div = document.createElement("div");
+
+div.className = "historyItem";
+
+div.innerText = v;
+
+history.appendChild(div);
+
+});
+
+}
+
+function modal(html){
+
+document.getElementById("modal").classList.remove("hidden");
+
+document.getElementById("modalBox").innerHTML = html;
+
+}
+
+function closeModal(){
+
+document.getElementById("modal").classList.add("hidden");
+
+}
+
+async function sha256(text){
+
+const buf = await crypto.subtle.digest(
+"SHA-256",
+new TextEncoder().encode(text)
+);
+
+return [...new Uint8Array(buf)]
+.map(v=>v.toString(16).padStart(2,"0"))
+.join("");
+
+}
+
+function logoTap(){
+
+logoCount++;
+
+if(logoCount >= 10){
+
+logoCount = 0;
+
+openAdminLogin();
+
+}
+
+setTimeout(()=>{
+
+logoCount = 0;
+
+},3000);
+
+}
+
+function openAdminLogin(){
+
+modal(`
+
+<h2>管理者ログイン</h2>
+
+<input
+id="adminPass"
+type="password"
+placeholder="Password"
+>
+
+<button onclick="loginAdmin()">
+ログイン
+</button>
+
+<button onclick="closeModal()">
+閉じる
+</button>
+
+`);
+
+}
+
+async function loginAdmin(){
+
+const input =
+document.getElementById("adminPass").value;
+
+const hash = await sha256(input);
+
+const correct = await sha256("wahooadmin1221");
+
+if(hash === correct){
+
+data.role = "admin";
+
+save();
+
+modal(`
+
+<h2>管理者モード</h2>
+
+<button onclick="generateChargeQR()">
+チャージQR生成
+</button>
+
+<button onclick="giveInfinite()">
+無限ポイント
+</button>
+
+<button onclick="openStoreAdmin()">
+店舗機能
+</button>
+
+<button onclick="closeModal()">
+閉じる
+</button>
+
+`);
+
+render();
+
+}else{
+
+alert("パスワードが違います");
+
+}
+
+}
+
+function giveInfinite(){
+
+data.balance = 999999999;
+
+data.history.push("管理者ポイント追加");
+
+save();
+
+render();
+
+}
+
+async function openStore(){
+
+if(data.storeUnlocked){
+
+storeUI();
+
+return;
+
+}
+
+modal(`
+
+<h2>店舗認証</h2>
+
+<input
+id="storeCode"
+placeholder="プロダクトコード"
+>
+
+<button onclick="unlockStore()">
+認証
+</button>
+
+<button onclick="closeModal()">
+閉じる
+</button>
+
+`);
+
+}
+
+async function unlockStore(){
+
+const input =
+document.getElementById("storeCode").value;
+
+const hash = await sha256(input);
+
+const correct = await sha256("nexiswahoo01");
+
+if(hash === correct){
+
+data.storeUnlocked = true;
+
+save();
+
+storeUI();
+
+}else{
+
+alert("コードが違います");
+
+}
+
+}
+
+function storeUI(){
+
+modal(`
+
+<h2>店舗モード</h2>
+
+<input
+id="payAmount"
+type="number"
+placeholder="金額"
+>
+
+<button onclick="scanUserPayQR()">
+客QRを読み取る
+</button>
+
+<button onclick="closeModal()">
+閉じる
+</button>
+
+`);
+
+}
+
+function openStoreAdmin(){
+
+storeUI();
+
+}
+
+function payUser(){
+
+const amount =
+Number(document.getElementById("payAmount").value);
+
+const qr =
+document.getElementById("userQR").value;
+
+if(!amount || !qr){
+
+alert("入力不足");
+
+return;
+
+}
+
+channel.publish("payment",{
+
+amount,
+target:qr
+
+});
+
+data.history.push(
+`店舗決済 ${amount}P`
+);
+
+save();
+
+render();
+
+alert("決済送信");
+
+}
+
+function showMyQR(){
+
+modal(`
+
+<h2>ユーザーQR</h2>
+
+<div id="qrcode" style="
+display:flex;
+justify-content:center;
+padding:20px;
+background:white;
+border-radius:20px;
+"></div>
+
+<button onclick="closeModal()">
+閉じる
+</button>
+
+`);
+
+new QRCode(
+document.getElementById("qrcode"),
+{
+text:data.deviceId,
+width:220,
+height:220
+}
+);
+
+}
+
+function generateChargeQR(){
+
+const amount = prompt("チャージ額");
+
+if(!amount) return;
+
+const qr = {
+
+type:"charge",
+amount:Number(amount),
+uuid:crypto.randomUUID(),
+timestamp:Date.now()
+
+};
+
+modal(`
+
+<h2>チャージQR</h2>
+
+<textarea readonly>
+${JSON.stringify(qr)}
+</textarea>
+
+<button onclick="closeModal()">
+閉じる
+</button>
+
+`);
+
+channel.publish("charge-created",qr);
+
+}
+
+function scanChargeQR(){
+
+startQRScanner((input)=>{
+
+try{
+
+const qr = JSON.parse(input);
+
+if(qr.type !== "charge"){
+
+alert("無効QR");
+
+return;
+
+}
+
+const used =
+localStorage.getItem("used_" + qr.uuid);
+
+if(used){
+
+alert("使用済みQR");
+
+return;
+
+}
+
+localStorage.setItem(
+"used_" + qr.uuid,
+"true"
+);
+
+data.balance += qr.amount;
+
+data.history.push(
+`チャージ +${qr.amount}P`
+);
+
+save();
+
+render();
+
+alert("チャージ成功");
+
+channel.publish("charge-used",{
+uuid:qr.uuid
+});
+
+closeModal();
+
+}catch{
+
+alert("QRエラー");
+
+}
+
+});
+
+}
+
+channel.subscribe("payment",msg=>{
+
+const d = msg.data;
+
+if(d.target === data.deviceId){
+
+if(data.balance < d.amount){
+
+alert("残高不足");
+
+return;
+
+}
+
+data.balance -= d.amount;
+
+data.history.push(
+`支払い -${d.amount}P`
+);
+
+save();
+
+render();
+
+alert(`${d.amount}P支払い`);
+
+}
+
+});
+
+if("serviceWorker" in navigator){
+
+navigator.serviceWorker.register("sw.js");
+
+}
+async function startQRScanner(callback){
+
+modal(`
+
+<h2>QRスキャン</h2>
+
+<div id="reader" style="
+width:100%;
+border-radius:20px;
+overflow:hidden;
+"></div>
+
+<button onclick="stopScanner()">
+閉じる
+</button>
+
+`);
+
+window.qrScanner = new Html5Qrcode("reader");
+
+await window.qrScanner.start(
+
+{
+facingMode:"environment"
+},
+
+{
+fps:10,
+qrbox:250
+},
+
+(decodedText)=>{
+
+window.qrScanner.stop();
+
+callback(decodedText);
+
+}
+
+);
+
+}
+
+async function stopScanner(){
+
+if(window.qrScanner){
+
+await window.qrScanner.stop();
+
+}
+
+closeModal();
+
+}
+function scanUserPayQR(){
+
+const amount =
+Number(document.getElementById("payAmount").value);
+
+if(!amount){
+
+alert("金額を入力");
+
+return;
+
+}
+
+startQRScanner((decoded)=>{
+
+channel.publish("payment",{
+
+amount,
+target:decoded
+
+});
+
+data.history.push(
+`店舗決済 ${amount}P`
+);
+
+save();
+
+render();
+
+alert("決済送信");
+
+closeModal();
+
+});
+
+}
+</script>
+
+</body>
+</html>
