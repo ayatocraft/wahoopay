@@ -766,8 +766,10 @@ target:decoded
 
 });
 
+data.balance += amount;
+
 data.history.push(
-`店舗決済 ${amount}P`
+`売上 +${amount}P`
 );
 
 save();
